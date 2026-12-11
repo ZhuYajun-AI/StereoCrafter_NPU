@@ -2,6 +2,7 @@ import gc
 import cv2
 import os
 import numpy as np
+import torch_npu
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -16,6 +17,13 @@ from dependency.DepthCrafter.depthcrafter.unet import DiffusersUNetSpatioTempora
 from dependency.DepthCrafter.depthcrafter.utils import vis_sequence_depth
 
 from Forward_Warp import forward_warp
+import torch.npu
+import os
+DEVICE_ID= 0
+if os.getenv('DEVICE_ID') and str.isdigit(os.getenv('DEVICE_ID')):
+    DEVICE_ID= int(os.getenv('DEVICE_ID'))
+if torch.npu.current_device() != DEVICE_ID:
+    torch.npu.set_device(f'npu:{DEVICE_ID}')
 
 
 def read_video_frames(video_path, process_length, target_fps, max_res, dataset="open"):
@@ -83,7 +91,7 @@ class DepthCrafterDemo:
             else:
                 raise ValueError(f"Unknown cpu offload option: {cpu_offload}")
         else:
-            self.pipe.to("cuda")
+            self.pipe.to(f'npu:{DEVICE_ID}')
         # enable attention slicing and xformers memory efficient attention
         try:
             self.pipe.enable_xformers_memory_efficient_attention()
@@ -136,7 +144,7 @@ class DepthCrafterDemo:
         res = res.sum(-1) / res.shape[-1]
 
         # resize the depth to the original size
-        tensor_res = torch.tensor(res).unsqueeze(1).float().contiguous().cuda()
+        tensor_res = torch.tensor(res).unsqueeze(1).float().contiguous().npu()
         res = F.interpolate(tensor_res, size=(original_height, original_width), mode='bilinear', align_corners=False)
         res = res.cpu().numpy()[:,0,:,:]
         
@@ -223,7 +231,7 @@ def DepthSplatting(
         video_depth = video_depth[:process_length]
         depth_vis = depth_vis[:process_length]
 
-    stereo_projector = ForwardWarpStereo(occlu_map=True).cuda()
+    stereo_projector = ForwardWarpStereo(occlu_map=True).npu()
 
     num_frames = len(input_frames)
     height, width, _ = input_frames[0].shape
@@ -241,8 +249,8 @@ def DepthSplatting(
         batch_depth = video_depth[i:i+batch_size]
         batch_depth_vis = depth_vis[i:i+batch_size]
 
-        left_video = torch.from_numpy(batch_frames).permute(0, 3, 1, 2).float().cuda()
-        disp_map = torch.from_numpy(batch_depth).unsqueeze(1).float().cuda()
+        left_video = torch.from_numpy(batch_frames).permute(0, 3, 1, 2).float().npu()
+        disp_map = torch.from_numpy(batch_depth).unsqueeze(1).float().npu()
 
         disp_map = disp_map * 2.0 - 1.0
         disp_map = disp_map * max_disp
@@ -264,7 +272,7 @@ def DepthSplatting(
 
         # Free up GPU memory
         del left_video, disp_map, right_video, occlusion_mask
-        torch.cuda.empty_cache()
+        torch_npu.npu.empty_cache()
         gc.collect()
 
     out.release()
@@ -281,7 +289,8 @@ def main(
 ):
     depthcrafter_demo = DepthCrafterDemo(
         unet_path=unet_path,
-        pre_trained_path=pre_trained_path
+        pre_trained_path=pre_trained_path,
+        cpu_offload=None
     )
 
     video_depth, depth_vis = depthcrafter_demo.infer(

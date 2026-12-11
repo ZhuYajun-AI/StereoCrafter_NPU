@@ -4,6 +4,7 @@ from typing import Callable, Dict, List, Optional, Union
 
 import numpy as np
 import PIL.Image
+import torch_npu
 import torch
 from transformers import CLIPImageProcessor, CLIPVisionModelWithProjection
 
@@ -13,6 +14,13 @@ from diffusers.schedulers import EulerDiscreteScheduler
 from diffusers.utils import BaseOutput, logging
 from diffusers.utils.torch_utils import is_compiled_module, randn_tensor
 from diffusers.pipelines.pipeline_utils import DiffusionPipeline
+import torch.npu
+import os
+DEVICE_ID= 0
+if os.getenv('DEVICE_ID') and str.isdigit(os.getenv('DEVICE_ID')):
+    DEVICE_ID= int(os.getenv('DEVICE_ID'))
+if torch.npu.current_device() != DEVICE_ID:
+    torch.npu.set_device(f'npu:{DEVICE_ID}')
 
 
 logger = logging.get_logger(__name__)
@@ -138,7 +146,7 @@ class StableVideoDiffusionInpaintingPipeline(DiffusionPipeline):
             ).pixel_values
             
 
-        image = image.to(device=device, dtype=dtype)
+        image = image.to(f'npu:{DEVICE_ID}', dtype=dtype)
         image_embeddings = self.image_encoder(image).image_embeds
         image_embeddings = image_embeddings.unsqueeze(1)
 
@@ -164,7 +172,7 @@ class StableVideoDiffusionInpaintingPipeline(DiffusionPipeline):
         num_videos_per_prompt,
         do_classifier_free_guidance,
     ):
-        image = image.to(device=device)
+        image = image.to(f'npu:{DEVICE_ID}')
         image_latents = self.vae.encode(image).latent_dist.mode()
 
         if do_classifier_free_guidance:
@@ -188,7 +196,7 @@ class StableVideoDiffusionInpaintingPipeline(DiffusionPipeline):
         do_classifier_free_guidance,
         n_frames_per_time=5,
     ):
-        frames = frames.to(device=device) # f c h w
+        frames = frames.to(f'npu:{DEVICE_ID}') # f c h w
         
         # self.vae.to(device=device,dtype=torch.float16)
         latent_list = []
@@ -219,7 +227,7 @@ class StableVideoDiffusionInpaintingPipeline(DiffusionPipeline):
         do_classifier_free_guidance,
     ):
         # f 1 h w
-        frames_mask = frames_mask.to(device=device)
+        frames_mask = frames_mask.to(f'npu:{DEVICE_ID}')
         frames_mask= torch.nn.functional.interpolate(frames_mask,scale_factor=1/self.vae_scale_factor)
         frames_mask =frames_mask.unsqueeze(0)
         
@@ -330,7 +338,7 @@ class StableVideoDiffusionInpaintingPipeline(DiffusionPipeline):
         if latents is None:
             latents = randn_tensor(shape, generator=generator, device=device, dtype=dtype)
         else:
-            latents = latents.to(device)
+            latents = latents.to(f'npu:{DEVICE_ID}')
 
         # scale the initial noise by the standard deviation required by the scheduler
         latents = latents * self.scheduler.init_noise_sigma
@@ -520,7 +528,7 @@ class StableVideoDiffusionInpaintingPipeline(DiffusionPipeline):
             num_videos_per_prompt,
             self.do_classifier_free_guidance,
         )
-        added_time_ids = added_time_ids.to(device)
+        added_time_ids = added_time_ids.to(f'npu:{DEVICE_ID}')
 
         # 4. Prepare timesteps
         self.scheduler.set_timesteps(num_inference_steps, device=device)
@@ -542,7 +550,7 @@ class StableVideoDiffusionInpaintingPipeline(DiffusionPipeline):
 
         # 7. Prepare guidance scale
         guidance_scale = torch.linspace(min_guidance_scale, max_guidance_scale, num_frames).unsqueeze(0)
-        guidance_scale = guidance_scale.to(device, latents.dtype)
+        guidance_scale = guidance_scale.to(f'npu:{DEVICE_ID}', latents.dtype)
         guidance_scale = guidance_scale.repeat(batch_size * num_videos_per_prompt, 1)
         guidance_scale = _append_dims(guidance_scale, latents.ndim)
 
@@ -688,7 +696,7 @@ def _gaussian(window_size: int, sigma):
 
     batch_size = sigma.shape[0]
 
-    x = (torch.arange(window_size, device=sigma.device, dtype=sigma.dtype) - window_size // 2).expand(batch_size, -1)
+    x = (torch.arange(window_size, device=f'npu:{sigma.device}' if isinstance(sigma.device, int) else sigma.device, dtype=sigma.dtype) - window_size // 2).expand(batch_size, -1)
 
     if window_size % 2 == 0:
         x = x + 0.5
@@ -700,9 +708,9 @@ def _gaussian(window_size: int, sigma):
 
 def _gaussian_blur2d(input, kernel_size, sigma):
     if isinstance(sigma, tuple):
-        sigma = torch.tensor([sigma], dtype=input.dtype,device=input.device)
+        sigma = torch.tensor([sigma], dtype=input.dtype,device=f'npu:{input.device}' if isinstance(input.device, int) else input.device)
     else:
-        sigma = sigma.to(dtype=input.dtype,device=input.device)
+        sigma = sigma.to(dtype=input.dtype,device=f'npu:{input.device}' if isinstance(input.device, int) else input.device)
 
     ky, kx = int(kernel_size[0]), int(kernel_size[1])
     bs = sigma.shape[0]

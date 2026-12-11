@@ -2,6 +2,7 @@ import os
 import cv2
 import numpy as np
 from fire import Fire
+import torch_npu
 
 import torch
 from decord import VideoReader, cpu
@@ -13,12 +14,18 @@ from diffusers import (
 from diffusers import UNetSpatioTemporalConditionModel
 
 from pipelines.stereo_video_inpainting import StableVideoDiffusionInpaintingPipeline, tensor2vid
+import torch.npu
+import os
+DEVICE_ID= 0
+if os.getenv('DEVICE_ID') and str.isdigit(os.getenv('DEVICE_ID')):
+    DEVICE_ID= int(os.getenv('DEVICE_ID'))
+if torch.npu.current_device() != DEVICE_ID:
+    torch.npu.set_device(f'npu:{DEVICE_ID}')
 
 
 def blend_h(a: torch.Tensor, b: torch.Tensor, overlap_size: int) -> torch.Tensor:
     weight_b = (torch.arange(overlap_size).view(1, 1, 1, -1) / overlap_size).to(
-        b.device
-    )
+        f'npu:{DEVICE_ID}')
     b[:, :, :, :overlap_size] = (1 - weight_b) * a[
         :, :, :, -overlap_size:
     ] + weight_b * b[:, :, :, :overlap_size]
@@ -27,8 +34,7 @@ def blend_h(a: torch.Tensor, b: torch.Tensor, overlap_size: int) -> torch.Tensor
 
 def blend_v(a: torch.Tensor, b: torch.Tensor, overlap_size: int) -> torch.Tensor:
     weight_b = (torch.arange(overlap_size).view(1, 1, -1, 1) / overlap_size).to(
-        b.device
-    )
+        f'npu:{DEVICE_ID}')
     b[:, :, :overlap_size, :] = (1 - weight_b) * a[
         :, :, -overlap_size:, :
     ] + weight_b * b[:, :, :overlap_size, :]
@@ -182,7 +188,7 @@ def main(
         unet=unet,
         torch_dtype=torch.float16,
     )
-    pipeline = pipeline.to("cuda")
+    pipeline = pipeline.to(f'npu:{DEVICE_ID}')
 
     os.makedirs(save_dir, exist_ok=True)
     video_name = input_video_path.split("/")[-1].replace(".mp4", "").replace("_splatting_results", "") + "_inpainting_results"
